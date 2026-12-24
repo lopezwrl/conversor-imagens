@@ -48,7 +48,7 @@ export function Header() {
                 key={item.id}
                 type="button"
                 onClick={() => navigate(item.id)}
-                className="relative flex items-center gap-2 rounded-full px-5 py-2 text-xs sm:text-sm font-bold transition-colors cursor-pointer"
+                className="relative flex items-center gap-1.5 sm:gap-2 rounded-full px-3.5 sm:px-5 py-2 text-xs sm:text-sm font-bold transition-colors cursor-pointer"
                 style={{
                   color: active ? item.activeText : "#60011D",
                 }}
