@@ -93,7 +93,12 @@ interface ImagesContextValue {
   setBatchFormat: (fmt: ImageOutputFormat) => void;
   setRowFormat: (id: string, fmt: ImageOutputFormat | null) => void;
   setUseZip: (v: boolean) => void;
-  addFiles: (files: File[], folderName?: string | null, hasFolder?: boolean) => Promise<number>;
+  addFiles: (
+    files: File[],
+    folderName?: string | null,
+    hasFolder?: boolean,
+    defaults?: Partial<ImageRecord> | ((item: ImageRecord) => Partial<ImageRecord>)
+  ) => Promise<number>;
   updateItem: (id: string, patch: Partial<ImageRecord>) => void;
   updateAll: (updater: (item: ImageRecord) => Partial<ImageRecord>) => void;
   removeItem: (id: string) => void;
@@ -113,7 +118,12 @@ export function ImagesProvider({ children }: { children: React.ReactNode }) {
   const hashesRef = useRef<Set<string>>(new Set());
 
   const addFiles = useCallback(
-    async (rawFiles: File[], folderName?: string | null, hasFolder?: boolean): Promise<number> => {
+    async (
+      rawFiles: File[],
+      folderName?: string | null,
+      hasFolder?: boolean,
+      defaults?: Partial<ImageRecord> | ((item: ImageRecord) => Partial<ImageRecord>)
+    ): Promise<number> => {
       const valid = rawFiles.filter((f) => IMAGE_EXTENSIONS.has(getExtension(f.name)));
       if (!valid.length) return 0;
 
@@ -135,7 +145,7 @@ export function ImagesProvider({ children }: { children: React.ReactNode }) {
         }
 
         const fmt = inferImageFormat(getExtension(file.name));
-        added.push({
+        const baseRecord: ImageRecord = {
           id: `${hash.slice(0, 10)}-${Math.random().toString(36).slice(2, 7)}`,
           hash,
           file,
@@ -158,7 +168,9 @@ export function ImagesProvider({ children }: { children: React.ReactNode }) {
           sensibilidadeFundo: 50,
           corFundo: "#ffffff",
           nomePersonalizado: null,
-        });
+        };
+        const extra = typeof defaults === "function" ? defaults(baseRecord) : defaults;
+        added.push(extra ? { ...baseRecord, ...extra } : baseRecord);
       }
 
       if (added.length > 0) {

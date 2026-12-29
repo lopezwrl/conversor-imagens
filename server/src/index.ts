@@ -47,8 +47,16 @@ if (fs.existsSync(clientDist)) {
   await app.register(fastifyStatic, {
     root: clientDist,
     prefix: "/",
+    setHeaders: (res, filePath) => {
+      if (filePath.endsWith("index.html")) {
+        res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+      } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+        res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+      }
+    },
   });
   app.setNotFoundHandler((_req, reply) => {
+    reply.header("Cache-Control", "no-cache, no-store, must-revalidate");
     reply.sendFile("index.html");
   });
 }

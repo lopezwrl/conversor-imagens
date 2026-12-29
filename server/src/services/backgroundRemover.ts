@@ -52,7 +52,7 @@ function rgbToLab(r: number, g: number, b: number): LabColor {
   };
 }
 
-/** Distância perceptual ponderada em CIELAB (reduz peso de luminância para tolerar sombras suaves). */
+/** Distância perceptual ponderada em CIELAB (tolera sombras em L, mas protege diferenças sutis de cor/tom em a,b). */
 function deltaE(
   L1: number,
   a1: number,
@@ -63,8 +63,8 @@ function deltaE(
   pesoL = 0.72
 ): number {
   const dL = (L1 - L2) * pesoL;
-  const da = a1 - a2;
-  const db = b1 - b2;
+  const da = (a1 - a2) * 1.35;
+  const db = (b1 - b2) * 1.35;
   return Math.sqrt(dL * dL + da * da + db * db);
 }
 
@@ -485,21 +485,31 @@ function refinarInteligente(
   let aviso: string | null = null;
 
   // 1) Detectar vazamentos/bolsos internos de cor quase idêntica ao fundo (ex.: alça de xícara/bolsa)
+  // Usa limiar estrito + abertura morfológica para nunca furar pelos/detalhes claros do objeto.
   let areaBase = 0;
   for (let i = 0; i < n; i++) if (atual[i]) areaBase++;
   if (areaBase === 0) return { mascara: atual, aviso: null };
 
-  const semBolsos = new Uint8Array(atual);
-  let removidosBolso = 0;
-  const tolEstrita = tolerancia * 0.65;
+  const candidatosBolso = new Uint8Array(n);
+  const tolEstrita = Math.min(6.0, tolerancia * 0.38);
   for (let i = 0; i < n; i++) {
-    if (!atual[i] || grad[i] > 14) continue;
+    if (!atual[i] || grad[i] > 6.5) continue;
     let minD = Infinity;
     for (const c of clusters) {
-      const d = deltaE(L[i], A[i], B[i], c.L, c.a, c.b, 0.85);
+      const d = deltaE(L[i], A[i], B[i], c.L, c.a, c.b, 1.0);
       if (d < minD) minD = d;
     }
     if (minD < tolEstrita) {
+      candidatosBolso[i] = 255;
+    }
+  }
+
+  // Abertura morfológica (erodir -> dilatar) descarta ruído fino e pelos claros, mantendo só bolsos lisos reais
+  const bolsosLimpos = dilatarBinario(erodirBinario(candidatosBolso, w, h, 2), w, h, 2);
+  const semBolsos = new Uint8Array(atual);
+  let removidosBolso = 0;
+  for (let i = 0; i < n; i++) {
+    if (bolsosLimpos[i] && semBolsos[i]) {
       semBolsos[i] = 0;
       removidosBolso++;
     }
@@ -507,9 +517,9 @@ function refinarInteligente(
 
   // Só aceita remoção de bolsos se for moderada (não comer o produto inteiro branco)
   const fracaoRemovida = removidosBolso / areaBase;
-  if (fracaoRemovida > 0.008 && fracaoRemovida < 0.35) {
+  if (fracaoRemovida > 0.008 && fracaoRemovida < 0.28) {
     atual = filtrarComponentesPrincipais(semBolsos, w, h, true);
-    aviso = "Modo Inteligente: áreas vazadas de fundo foram refinadas automaticamente.";
+    aviso = "Modo Refinado: áreas vazadas de fundo foram refinadas automaticamente.";
   }
 
   // 2) Isolamento topológico por "pescoço fino" (etiquetas/tags encostadas no produto)
@@ -712,10 +722,13 @@ export async function removerFundoImagem(
   const { L, A, B, grad } = calcularLabEGradiente(workRgb, workW, workH);
   const { clusters, dispersao } = analisarBordas(L, A, B, workW, workH);
 
-  // Tolerância adaptativa: sensibilidade 50 -> ~14-24 ΔE conforme variância natural da borda
-  const fatorSens = 0.55 + (sensibilidade / 100) * 1.1; // 0.55x a 1.65x
-  const toleranciaBase = Math.min(46, Math.max(9, (13 + dispersao * 1.15) * fatorSens));
-  const limiarBorda = Math.max(12, 24 - (sensibilidade - 50) * 0.14);
+  // Tolerância adaptativa: acompanha a variância real da borda.
+  // Fundos limpos/uniformes (dispersao baixa) recebem tolerância justa (~4-6 ΔE) para não invadir pelos/partes brancas;
+  // fundos com gradiente/sombra (dispersao alta) ampliam a margem automaticamente.
+  const fatorSens = 0.5 + (sensibilidade / 100) * 1.0; // 0.5x a 1.5x (1.0x em 50)
+  const baseAdaptativa = dispersao < 2.0 ? 3.6 + dispersao * 2.4 : 8.4 + (dispersao - 2.0) * 1.4;
+  const toleranciaBase = Math.min(44, Math.max(4.0, baseAdaptativa * fatorSens));
+  const limiarBorda = Math.max(8, 16 - (sensibilidade - 50) * 0.12);
 
   const fundoMask = floodFillFundoLab(L, A, B, grad, workW, workH, clusters, toleranciaBase, limiarBorda);
 

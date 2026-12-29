@@ -23,7 +23,11 @@ void main() {
  *   para que as 4 cores estejam sempre vivas na tela.
  */
 const FRAGMENT_SHADER = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 
 varying vec2 v_uv;
 
@@ -33,33 +37,59 @@ uniform float u_split;
 uniform vec2 u_mouse;
 uniform float u_mouseEnergy;
 
-float hash(vec2 p) {
-  p = fract(p * vec2(127.1, 311.7));
-  p += dot(p, p + 34.5);
-  return fract(p.x * p.y);
-}
+// 2D Simplex Noise (suave, sem artefatos de grade quadrada)
+vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+vec2 mod289(vec2 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+vec3 permute(vec3 x) { return mod289(((x * 34.0) + 1.0) * x); }
 
-float noise(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  return mix(
-    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
-    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
-    u.y
+float snoise(vec2 v) {
+  const vec4 C = vec4(
+    0.211324865405187,   // (3.0 - sqrt(3.0)) / 6.0
+    0.366025403784439,   // 0.5 * (sqrt(3.0) - 1.0)
+    -0.577350269189626,  // -1.0 + 2.0 * C.x
+    0.024390243902439    // 1.0 / 41.0
   );
+
+  vec2 i  = floor(v + dot(v, C.yy));
+  vec2 x0 = v - i + dot(i, C.xx);
+
+  vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+  vec4 x12 = x0.xyxy + C.xxzz;
+  x12.xy -= i1;
+
+  i = mod289(i);
+  vec3 p = permute(
+    permute(i.y + vec3(0.0, i1.y, 1.0))
+    + i.x + vec3(0.0, i1.x, 1.0)
+  );
+
+  vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
+  m = m * m;
+  m = m * m;
+
+  vec3 x = 2.0 * fract(p * C.www) - 1.0;
+  vec3 h = abs(x) - 0.5;
+  vec3 ox = floor(x + 0.5);
+  vec3 a0 = x - ox;
+
+  m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
+
+  vec3 g;
+  g.x = a0.x * x0.x + h.x * x0.y;
+  g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+  return 130.0 * dot(m, g);
 }
 
-float fbm(vec2 p) {
-  float v = 0.0;
-  float a = 0.52;
-  mat2 rot = mat2(0.8, -0.6, 0.6, 0.8);
-  for (int i = 0; i < 3; i++) {
-    v += a * noise(p);
-    p = rot * p * 2.05 + vec2(1.4, 7.1);
-    a *= 0.5;
-  }
-  return v;
+float fbm2(vec2 p) {
+  float v = 0.65 * snoise(p);
+  mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+  v += 0.35 * snoise(rot * p * 1.95 + vec2(1.7, 3.1));
+  return v; // ~[-1, 1]
+}
+
+// Dither leve para eliminar banding em gradientes escuros
+float dither(vec2 coord) {
+  return fract(sin(dot(coord, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
 }
 
 void main() {
@@ -67,75 +97,92 @@ void main() {
   float aspect = u_res.x / max(1.0, u_res.y);
   vec2 p = vec2(uv.x * aspect, uv.y);
 
-  // Velocidade bem visível e contínua
-  float t = u_time * 0.42;
+  // Movimento fluido contínuo e leve
+  float t = u_time * 0.22;
 
-  // Interação do cursor com a água (empurra a correnteza e cria ondulação)
+  // Interação do cursor (ativa apenas quando o usuário move o ponteiro)
   vec2 m = vec2(u_mouse.x * aspect, u_mouse.y);
   vec2 dMouse = p - m;
   float distMouse = length(dMouse);
-  float mouseWave = exp(-distMouse * 4.2) * sin(distMouse * 18.0 - u_time * 4.5) * 0.065 * (0.35 + 0.65 * u_mouseEnergy);
-  float mousePush = exp(-distMouse * 3.2) * (u_mouse.x - 0.5) * 0.14;
+  float mouseRipple = exp(-distMouse * 3.6) * sin(distMouse * 11.0 - u_time * 4.0) * 0.038 * u_mouseEnergy;
+  float mousePush = exp(-distMouse * 2.8) * (u_mouse.x - 0.5) * 0.07 * u_mouseEnergy;
+  float mouseGlow = exp(-distMouse * 4.0) * 0.25 * u_mouseEnergy;
 
-  // Correntes orgânicas (domain warping leve de 3 oitavas)
+  // Correntes orgânicas ultraleves (6 avaliações de simplex por pixel)
   vec2 q = vec2(
-    fbm(p * 2.2 + vec2(0.0, -t * 0.85)),
-    fbm(p * 2.2 + vec2(4.2, t * 0.75))
+    snoise(p * 1.10 + vec2(0.0, -t * 0.75)),
+    snoise(p * 1.10 + vec2(5.2,  t * 0.65))
   );
 
   vec2 r = vec2(
-    fbm(p * 3.1 + 1.9 * q + vec2(1.7, -t * 1.1)),
-    fbm(p * 3.1 + 1.9 * q + vec2(6.4, t * 0.95))
+    snoise(p * 1.55 + 0.55 * q + vec2(1.7, -t * 0.90)),
+    snoise(p * 1.55 + 0.55 * q + vec2(8.3,  t * 0.80))
   );
 
-  float flow = fbm(p * 2.5 + 1.7 * r);
+  float flow = fbm2(p * 1.40 + 0.65 * r + vec2(0.0, -t * 0.50));
+  float flow01 = flow * 0.5 + 0.5;
 
-  // Linha sinuosa do encontro dos rios
+  // Curva sinuosa suave do encontro dos rios
   float riverCurve =
-    (q.x - 0.5) * 0.22 +
-    (r.y - 0.5) * 0.18 +
-    sin(uv.y * 5.0 - t * 1.6) * 0.045 +
-    mouseWave -
+    q.x * 0.10 +
+    r.y * 0.08 +
+    sin(uv.y * 3.6 - t * 2.2) * 0.035 +
+    mouseRipple -
     mousePush;
 
   float signedDist = (uv.x - u_split) + riverCurve;
 
-  // Zona de mistura larga e expressiva
-  float band = 0.20;
+  // Transição orgânica larga entre Bordô (esquerda) e Petróleo (direita)
+  float band = 0.24;
   float baseMix = smoothstep(-band, band, signedDist);
-  float confluence = 1.0 - smoothstep(0.0, band * 1.45, abs(signedDist));
+  float confluence = exp(-pow(signedDist / (band * 0.95), 2.0));
 
-  // Línguas de água doce (Bordô) e salgada (Petróleo) se entrelaçando
-  float tongues = smoothstep(0.30, 0.70, flow + signedDist * 2.2);
-  float waterMix = mix(baseMix, tongues, confluence * 0.78);
+  // Línguas suaves de água doce e salgada se entrelaçando
+  float tongues = smoothstep(-0.38, 0.38, flow * 0.55 + signedDist * 2.3);
+  float waterMix = mix(baseMix, tongues, confluence * 0.55);
 
-  // As 4 cores da paleta com saturação e brilho vivos
-  vec3 bordoDark = vec3(0.22, 0.005, 0.068);
-  vec3 bordoVivid = vec3(0.46, 0.015, 0.155);  // #60011D iluminado pelas correntes
-  vec3 petrolDark = vec3(0.022, 0.135, 0.165);
-  vec3 petrolVivid = vec3(0.065, 0.31, 0.37);  // #0B3B46 iluminado pelas correntes
-  vec3 gold = vec3(0.78, 0.60, 0.02);          // #BC9200 vivo
-  vec3 cream = vec3(0.992, 0.886, 0.725);      // #FDE2B9
+  // Paleta fiel às 4 cores do projeto
+  vec3 bordoDeep  = vec3(0.18, 0.004, 0.055);
+  vec3 bordoMid   = vec3(0.376, 0.004, 0.114);  // #60011D
+  vec3 bordoLight = vec3(0.49, 0.025, 0.175);
 
-  // Textura viva dentro de cada rio (caustics / ondas internas)
-  float causticsA = smoothstep(0.22, 0.85, flow);
-  float causticsB = smoothstep(0.20, 0.85, r.x);
+  vec3 petrolDeep  = vec3(0.018, 0.115, 0.140);
+  vec3 petrolMid   = vec3(0.043, 0.231, 0.275); // #0B3B46
+  vec3 petrolLight = vec3(0.075, 0.33, 0.39);
 
-  vec3 leftRiver = mix(bordoDark, bordoVivid, 0.35 + 0.65 * causticsA);
-  leftRiver = mix(leftRiver, gold, pow(causticsB, 3.0) * 0.16);
+  vec3 gold  = vec3(0.737, 0.573, 0.0);         // #BC9200
+  vec3 cream = vec3(0.992, 0.886, 0.725);       // #FDE2B9
 
-  vec3 rightRiver = mix(petrolDark, petrolVivid, 0.35 + 0.65 * (1.0 - causticsA * 0.65));
-  rightRiver = mix(rightRiver, cream, pow(causticsB, 3.5) * 0.12);
+  // Caustics suaves dentro de cada água
+  float waveA = smoothstep(0.15, 0.88, flow01);
+  float waveB = smoothstep(0.20, 0.90, r.x * 0.5 + 0.5);
+
+  vec3 leftRiver = mix(bordoDeep, bordoMid, 0.45 + 0.55 * waveA);
+  leftRiver = mix(leftRiver, bordoLight, smoothstep(0.45, 0.95, waveB) * 0.45);
+
+  vec3 rightRiver = mix(petrolDeep, petrolMid, 0.45 + 0.55 * (1.0 - waveA * 0.55));
+  rightRiver = mix(rightRiver, petrolLight, smoothstep(0.45, 0.95, waveB) * 0.45);
 
   vec3 color = mix(leftRiver, rightRiver, waterMix);
 
-  // Veios de Ouro (#BC9200) e espuma Creme (#FDE2B9) onde as duas águas se chocam
-  float seamA = exp(-pow((waterMix - 0.5) * 6.5, 2.0)) * confluence;
-  float seamB = exp(-pow((flow - 0.50) * 11.0, 2.0)) * confluence;
-  float mouseGlow = exp(-distMouse * 4.8) * (0.25 + 0.45 * u_mouseEnergy);
+  // Filamentos dourados suaves e contínuos na zona de encontro (sem linhas serrilhadas)
+  float ribbon = exp(-pow((waterMix - 0.5) * 3.4, 2.0)) * confluence;
+  float shimmer = smoothstep(0.30, 0.85, flow01) * confluence;
+  float fineVein = exp(-pow((flow - 0.08) * 3.2, 2.0)) * confluence * 0.55;
 
-  color = mix(color, gold, clamp(seamA * 0.58 + seamB * 0.28 + mouseGlow * 0.35, 0.0, 0.78));
-  color = mix(color, cream, clamp(pow(seamA, 2.4) * 0.42 + mouseGlow * 0.18, 0.0, 0.55));
+  float goldAmount = clamp(ribbon * 0.42 + fineVein * 0.30 + shimmer * 0.14 + mouseGlow * 0.45, 0.0, 0.62);
+  float creamAmount = clamp(pow(ribbon, 2.2) * 0.22 + mouseGlow * 0.12, 0.0, 0.28);
+
+  color = mix(color, gold, goldAmount);
+  color = mix(color, cream, creamAmount);
+
+  // Vinheta sutil nas bordas para dar profundidade editorial
+  vec2 centered = uv - 0.5;
+  float vignette = 1.0 - dot(centered, centered) * 0.32;
+  color *= vignette;
+
+  // Dither sutil contra banding
+  color += dither(gl_FragCoord.xy) / 255.0;
 
   gl_FragColor = vec4(color, 1.0);
 }
@@ -240,10 +287,11 @@ export function EstuaryCanvas() {
     const uMouse = gl.getUniformLocation(prog, "u_mouse");
     const uMouseEnergy = gl.getUniformLocation(prog, "u_mouseEnergy");
 
-    // Escala 0.65x: o shader fluido é suave por natureza, então 0.65x
-    // reduz em 60% o número de pixels na GPU mantendo visual idêntico e 60fps cravados!
+    // Resolução interna otimizada (máx. 960px de largura):
+    // o shader é puramente fluido/suave e o navegador aplica filtro bilinear na escala,
+    // mantendo 60fps constantes até em GPUs integradas.
     const resize = () => {
-      const scale = 0.65;
+      const scale = Math.min(0.55, 960 / Math.max(1, window.innerWidth));
       const w = Math.max(320, Math.floor(window.innerWidth * scale));
       const h = Math.max(200, Math.floor(window.innerHeight * scale));
       if (canvas.width !== w || canvas.height !== h) {
@@ -256,11 +304,17 @@ export function EstuaryCanvas() {
     resize();
     window.addEventListener("resize", resize);
 
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      setFallback(true);
+    };
+    canvas.addEventListener("webglcontextlost", onContextLost);
+
     let targetMouseX = 0.5;
     let targetMouseY = 0.5;
     let curMouseX = 0.5;
     let curMouseY = 0.5;
-    let mouseEnergy = 0.2;
+    let mouseEnergy = 0.0;
 
     const onPointerMove = (e: PointerEvent) => {
       targetMouseX = e.clientX / Math.max(1, window.innerWidth);
@@ -268,7 +322,12 @@ export function EstuaryCanvas() {
       mouseEnergy = 1.0;
     };
 
+    const onPointerLeave = () => {
+      mouseEnergy *= 0.4;
+    };
+
     window.addEventListener("pointermove", onPointerMove, { passive: true });
+    window.addEventListener("pointerleave", onPointerLeave, { passive: true });
 
     let curSplit = splitTargetRef.current;
     let rafId = 0;
@@ -281,7 +340,8 @@ export function EstuaryCanvas() {
       curSplit += (splitTargetRef.current - curSplit) * 0.06;
       curMouseX += (targetMouseX - curMouseX) * 0.09;
       curMouseY += (targetMouseY - curMouseY) * 0.09;
-      mouseEnergy = Math.max(0.18, mouseEnergy * 0.96);
+      mouseEnergy *= 0.94;
+      if (mouseEnergy < 0.002) mouseEnergy = 0.0;
 
       const elapsed = (now - start) * 0.001;
 
@@ -300,6 +360,12 @@ export function EstuaryCanvas() {
       window.cancelAnimationFrame(rafId);
       window.removeEventListener("resize", resize);
       window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerleave", onPointerLeave);
+      canvas.removeEventListener("webglcontextlost", onContextLost);
+      gl.deleteBuffer(buf);
+      gl.deleteProgram(prog);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
     };
   }, []);
 

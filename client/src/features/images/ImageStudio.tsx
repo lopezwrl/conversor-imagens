@@ -147,7 +147,33 @@ export function ImageStudio() {
     const docs = rawFiles.filter((f) => DOC_ONLY_EXTENSIONS.has(getExtension(f.name)));
 
     if (imgs.length > 0) {
-      await addFiles(imgs, fn, hasFolder);
+      await addFiles(imgs, fn, hasFolder, (img) => {
+        const patch: Partial<typeof img> = {};
+        if (globalCutout) {
+          patch.removerFundo = true;
+          patch.modoRemocao = globalCutout;
+        }
+        if (sizePreset === "half" && img.larguraOriginal > 0 && img.alturaOriginal > 0) {
+          patch.largura = String(Math.max(1, Math.round(img.larguraOriginal / 2)));
+          patch.altura = String(Math.max(1, Math.round(img.alturaOriginal / 2)));
+          patch.manterProporcao = true;
+          patch.modoAjuste = "inside";
+        } else if (sizePreset === "catalogo") {
+          patch.largura = "1200";
+          patch.altura = "1200";
+          patch.manterProporcao = true;
+          patch.modoAjuste = "inside";
+        } else if (sizePreset === "quadrado") {
+          patch.largura = "1080";
+          patch.altura = "1080";
+          patch.manterProporcao = true;
+          patch.modoAjuste = "cover";
+        } else if (sizePreset === "custom" && (customW || customH)) {
+          patch.largura = customW;
+          patch.altura = customH;
+        }
+        return patch;
+      });
       return;
     }
 
